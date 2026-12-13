@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-// 只验证业务层依赖的链表契约：模型副本、按业务键定位与删除、字符串去重。
+// 只验证业务层依赖的链表契约：模型副本、按业务键定位与删除。
 
 static size_t g_checks;
 static size_t g_failures;
@@ -110,28 +110,9 @@ static void test_account_roles_are_queryable_by_username() {
   CHECK(account_list_count(&list) == 0);
 }
 
-static void test_string_ids_are_unique_copies() {
-  StringList list;
-  string_list_init(&list);
-  char student_id[STUDENT_ID_LENGTH + 1];
-  set_text(student_id, sizeof student_id, "251543201");
-
-  CHECK(string_list_append_unique(&list, student_id));
-  CHECK(string_list_append_unique(&list, student_id));
-  CHECK(string_list_count(&list) == 1);
-
-  set_text(student_id, sizeof student_id, "251543202");
-  CHECK(string_list_contains(&list, "251543201"));
-  CHECK(string_list_contains(&list, student_id) == false);
-
-  string_list_clear(&list);
-  CHECK(string_list_count(&list) == 0);
-}
-
 int main() {
   test_student_records_are_queryable_copies();
   test_account_roles_are_queryable_by_username();
-  test_string_ids_are_unique_copies();
 
   if (g_failures == 0) {
     printf("test_data_structures: %zu core checks passed\n", g_checks);

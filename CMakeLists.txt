@@ -14,6 +14,7 @@ add_library(camp_card_core STATIC
     src/file_access.c
     src/storage.c
     src/data_structures.c
+    src/model_validation.c
     src/password.c
 )
 target_include_directories(camp_card_core PUBLIC include)

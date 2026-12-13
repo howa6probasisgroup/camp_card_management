@@ -3,8 +3,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-// 三种链表都用尾指针维护 O(1) 追加。节点和节点内的数据副本归列表所有，
-// 删除或清空时释放节点；StringList 额外释放字符串副本。
+// 两种链表都用尾指针维护 O(1) 追加。节点和节点内的数据副本归列表所有，
+// 删除或清空时释放节点。
 
 void student_list_init(StudentList *list) {
   if (list == nullptr) {
@@ -177,85 +177,6 @@ void account_list_clear(AccountList *list) {
   AccountNode *current = list->head;
   while (current != nullptr) {
     AccountNode *next = current->next;
-    free(current);
-    current = next;
-  }
-  list->head = nullptr;
-  list->tail = nullptr;
-  list->size = 0;
-}
-
-void string_list_init(StringList *list) {
-  if (list == nullptr) {
-    return;
-  }
-  // 不释放已有节点：重复初始化非空列表属于调用方错误，会泄漏节点。
-  list->head = nullptr;
-  list->tail = nullptr;
-  list->size = 0;
-}
-
-bool string_list_append_unique(StringList *list, const char *value) {
-  if (list == nullptr || value == nullptr) {
-    return false;
-  }
-  for (const StringNode *node = list->head; node != nullptr;
-       node = node->next) {
-    if (strcmp(node->value, value) == 0) {
-      return true;
-    }
-  }
-
-  const size_t length = strlen(value);
-  char *copy = malloc(length + 1);
-  if (copy == nullptr) {
-    return false;
-  }
-  memcpy(copy, value, length + 1);
-
-  StringNode *node = malloc(sizeof *node);
-  if (node == nullptr) {
-    // 先分配字符串副本再分配节点时，节点分配失败必须释放副本，列表保持不变。
-    free(copy);
-    return false;
-  }
-  node->value = copy;
-  node->next = nullptr;
-  if (list->tail != nullptr) {
-    list->tail->next = node;
-  } else {
-    list->head = node;
-  }
-  list->tail = node;
-  list->size++;
-  return true;
-}
-
-bool string_list_contains(const StringList *list, const char *value) {
-  if (list == nullptr || value == nullptr) {
-    return false;
-  }
-  for (const StringNode *node = list->head; node != nullptr;
-       node = node->next) {
-    if (strcmp(node->value, value) == 0) {
-      return true;
-    }
-  }
-  return false;
-}
-
-size_t string_list_count(const StringList *list) {
-  return list == nullptr ? 0 : list->size;
-}
-
-void string_list_clear(StringList *list) {
-  if (list == nullptr) {
-    return;
-  }
-  StringNode *current = list->head;
-  while (current != nullptr) {
-    StringNode *next = current->next;
-    free(current->value);
     free(current);
     current = next;
   }

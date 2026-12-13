@@ -1,5 +1,6 @@
 #include "storage.h"
 #include "file_access.h"
+#include "model_validation.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,164 +10,6 @@ static char *accounts_dir, *students_dir, *names_dir;
 static constexpr char alphabet[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 static const char *roles[] = {"admin", "card_user", "card_clerk"};
-
-/**
- * @brief 在有界范围内求字符串长度。
- * @details 最多读取 `max` + 1 个字节，超长输入不会扫描整段内存。`s` 为 NULL 时
- *          返回 `max` + 1，调用方按超限处理。
- * @param[in] s 待求长度的 NUL 结尾字符串；允许为 NULL。
- * @param[in] max 允许的最大长度。
- * @return 字符串长度；超过 `max` 或 `s` 为 NULL 时返回 `max` + 1。
- */
-static size_t bounded_length(const char *s, const size_t max) {
-  size_t n = 0;
-  if (!s)
-    return max + 1;
-  while (n <= max && s[n])
-    n++;
-  return n;
-}
-
-/**
- * @brief 判断字符串是否恰好由 ASCII 数字组成。
- * @details 长度必须恰好为 `n`，且每个字节都落在 `0` 到 `9` 之间。
- * @param[in] s 待判断的 NUL 结尾字符串。
- * @param[in] n 要求的字节数。
- * @return 长度恰好为 `n` 且全为 ASCII 数字时返回 true，否则返回 false。
- */
-static bool digits(const char *s, const size_t n) {
-  if (bounded_length(s, n) != n)
-    return false;
-  for (size_t i = 0; i < n; i++)
-    if (s[i] < '0' || s[i] > '9')
-      return false;
-  return true;
-}
-
-/**
- * @brief 判断用户名是否符合账号模型。
- * @details 规则与业务层一致：长度为 1..`USERNAME_MAX_BYTES` 字节，只含 ASCII
- *          字母、数字、`_`、`-` 和 `.`，区分大小写。
- * @param[in] s 待判断的 NUL 结尾用户名。
- * @return 符合格式时返回 true，否则返回 false。
- */
-static bool username_valid(const char *s) {
-  const size_t n = bounded_length(s, USERNAME_MAX_BYTES);
-  if (!n || n > USERNAME_MAX_BYTES)
-    return false;
-  for (size_t i = 0; i < n; i++) {
-    const char c = s[i];
-    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-          (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'))
-      return false;
-  }
-  return true;
-}
-
-/**
- * @brief 判断字符串是否恰好由小写十六进制字符组成。
- * @details 用于校验盐和派生值；大写字母判为非法。
- * @param[in] s 待判断的 NUL 结尾字符串。
- * @param[in] n 要求的字符数。
- * @return 长度恰好为 `n` 且全为小写十六进制字符时返回 true，否则返回 false。
- */
-static bool hex_valid(const char *s, const size_t n) {
-  if (bounded_length(s, n) != n)
-    return false;
-  for (size_t i = 0; i < n; i++)
-    if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f')))
-      return false;
-  return true;
-}
-
-/* 严格 UTF-8：排除过长编码、代理项及超出 Unicode 上限的码点。 */
-static bool text_valid(const char *s, const size_t max, const bool empty) {
-  const size_t n = bounded_length(s, max);
-  if (n > max || (!empty && !n))
-    return false;
-  for (size_t i = 0; i < n;) {
-    const unsigned char c = (unsigned char)s[i++];
-    // ASCII 单字节序列，无需检查续字节。
-    if (c < 0x80)
-      continue;
-    // count 是首字节之后的续字节数；low 与 high 是第二个字节的允许区间，默认
-    // 0x80..0xbf，由首字节决定是否收窄。
-    unsigned count, low = 0x80, high = 0xbf;
-    if (c >= 0xc2 && c <= 0xdf)
-      // 两字节序列；0xc0 与 0xc1 只能产生过长编码，不在此列。
-      count = 1;
-    else if (c >= 0xe0 && c <= 0xef) {
-      count = 2;
-      // E0 后接 80..9F 是过长编码，抬高下界到 A0。
-      if (c == 0xe0)
-        low = 0xa0;
-      // ED 后接 A0..BF 落在代理项区间，压低上界到 9F。
-      if (c == 0xed)
-        high = 0x9f;
-    } else if (c >= 0xf0 && c <= 0xf4) {
-      count = 3;
-      // F0 后接 80..8F 是过长编码，抬高下界到 90。
-      if (c == 0xf0)
-        low = 0x90;
-      // F4 后接 90..BF 超出 U+10FFFF，压低上界到 8F。
-      if (c == 0xf4)
-        high = 0x8f;
-    } else
-      // 0x80..0xc1 是孤立续字节或过长编码首字节，0xf5..0xff 超出合法范围。
-      return false;
-    // 先确认剩余字节够用再取第二个字节，避免越界读取；截断序列在此判否。
-    if (n - i < count || (unsigned char)s[i] < low ||
-        (unsigned char)s[i] > high)
-      return false;
-    // 其余续字节只需落在 0x80..0xbf。
-    for (unsigned j = 1; j < count; j++)
-      if ((unsigned char)s[i + j] < 0x80 || (unsigned char)s[i + j] > 0xbf)
-        return false;
-    i += count;
-  }
-  return true;
-}
-
-/**
- * @brief 按账号模型校验记录。
- * @details 依次检查用户名格式、盐与派生值的小写十六进制长度、角色范围，以及
- *          角色与学号的对应关系。
- * @param[in] a 待校验的账号记录。
- * @return 全部字段合法时返回 true，否则返回 false。
- */
-static bool account_valid(const Account *a) {
-  return a && username_valid(a->username) &&
-         hex_valid(a->password_salt_hex, PASSWORD_SALT_HEX_LENGTH) &&
-         hex_valid(a->password_hash_hex, PASSWORD_HASH_HEX_LENGTH) &&
-         a->role >= ROLE_ADMIN && a->role <= ROLE_CARD_CLERK &&
-         (a->role == ROLE_CARD_USER ? digits(a->student_id, STUDENT_ID_LENGTH)
-                                    : a->student_id[0] == '\0');
-}
-
-/**
- * @brief 按主记录模型校验记录。
- * @details 检查学号、各文本字段、性别取值、余额非负和状态取值，末尾逐字节检查
- *          电话字符集。
- * @param[in] r 待校验的学生校园卡主记录。
- * @return 全部字段合法时返回 true，否则返回 false。
- */
-static bool record_valid(const StudentCardRecord *r) {
-  if (!r || !digits(r->student_id, STUDENT_ID_LENGTH) ||
-      !text_valid(r->name, NAME_MAX_BYTES, false) ||
-      !text_valid(r->department, DEPARTMENT_MAX_BYTES, false) ||
-      !text_valid(r->class_name, CLASS_NAME_MAX_BYTES, false) ||
-      !text_valid(r->sex, SEX_MAX_BYTES, false) ||
-      (strcmp(r->sex, "男") != 0 && strcmp(r->sex, "女") != 0 &&
-       strcmp(r->sex, "其他") != 0) ||
-      bounded_length(r->phone, PHONE_MAX_BYTES) > PHONE_MAX_BYTES ||
-      r->balance_cents < 0 ||
-      (r->status != CARD_STATUS_ACTIVE && r->status != CARD_STATUS_FROZEN))
-    return false;
-  for (const char *s = r->phone; *s; s++)
-    if (!((*s >= '0' && *s <= '9') || *s == '+' || *s == '-' || *s == ' '))
-      return false;
-  return true;
-}
 
 /**
  * @brief 把原始字节编码成无填充 Base64URL。
@@ -441,7 +284,8 @@ static bool get_text(const yyjson_val *obj, const char *key, char *out,
 
 /**
  * @brief 读取并解析 JSON 文档。
- * @details 解析失败按错误码映射为 `APP_ERR_NO_MEMORY` 或 `APP_ERR_INVALID_DATA`。
+ * @details 解析失败按错误码映射为 `APP_ERR_NO_MEMORY` 或
+ *          `APP_ERR_INVALID_DATA`。
  * @param[in] path 要读取的文件路径。
  * @param[out] out 成功时接收解析后的文档，归调用方所有，须用 `yyjson_doc_free`
  *             释放。
@@ -498,7 +342,7 @@ static AppResult account_read_path(const char *path, const char *username,
     for (int i = 0; i < 3; i++)
       if (!strcmp(role, roles[i]))
         a.role = (UserRole)i;
-    ok = account_valid(&a) && !strcmp(a.username, username);
+    ok = model_account_is_valid(&a) && !strcmp(a.username, username);
   }
   yyjson_doc_free(doc);
   if (!ok)
@@ -508,7 +352,7 @@ static AppResult account_read_path(const char *path, const char *username,
 }
 
 AppResult storage_account_load(const char *username, Account *out) {
-  if (!out || !username_valid(username))
+  if (!out || !model_username_is_valid(username))
     return APP_ERR_INVALID_ARGUMENT;
   AppResult r = ready();
   if (r != APP_OK)
@@ -561,7 +405,7 @@ static AppResult record_read_path(const char *path, const char *id,
       r.status = !strcmp(status, "active")   ? CARD_STATUS_ACTIVE
                  : !strcmp(status, "frozen") ? CARD_STATUS_FROZEN
                                              : (CardStatus)-1;
-      ok = record_valid(&r) && !strcmp(r.student_id, id);
+      ok = model_record_is_valid(&r) && !strcmp(r.student_id, id);
     }
   }
   yyjson_doc_free(doc);
@@ -572,7 +416,7 @@ static AppResult record_read_path(const char *path, const char *id,
 }
 
 AppResult storage_record_load(const char *id, StudentCardRecord *out) {
-  if (!out || !digits(id, STUDENT_ID_LENGTH))
+  if (!out || !model_digits_are_valid(id, STUDENT_ID_LENGTH))
     return APP_ERR_INVALID_ARGUMENT;
   AppResult r = ready();
   if (r != APP_OK)
@@ -619,7 +463,7 @@ static AppResult write_document(const char *path, const yyjson_mut_doc *doc,
 }
 
 AppResult storage_account_save(const Account *a) {
-  if (!account_valid(a))
+  if (!model_account_is_valid(a))
     return APP_ERR_INVALID_ARGUMENT;
   AppResult r = ready();
   if (r != APP_OK)
@@ -656,7 +500,7 @@ AppResult storage_account_save(const Account *a) {
 }
 
 AppResult storage_record_save(const StudentCardRecord *record) {
-  if (!record_valid(record))
+  if (!model_record_is_valid(record))
     return APP_ERR_INVALID_ARGUMENT;
   AppResult r = ready();
   if (r != APP_OK)
@@ -691,7 +535,7 @@ AppResult storage_record_save(const StudentCardRecord *record) {
 }
 
 AppResult storage_account_delete(const char *username) {
-  if (!username_valid(username))
+  if (!model_username_is_valid(username))
     return APP_ERR_INVALID_ARGUMENT;
   AppResult r = ready();
   if (r != APP_OK)
@@ -740,7 +584,7 @@ static bool account_filename(const char *name, char *username) {
   }
   username[k] = '\0';
   // 解码结果还必须是合法用户名，否则该文件名不对应任何账号。
-  return username_valid(username);
+  return model_username_is_valid(username);
 }
 
 /**
@@ -815,7 +659,7 @@ static AppResult visit_record(const char *name, const FileAccessKind kind,
   char part[3] = {};
   if (walk->depth < 4) {
     // 前四层必须是名字恰好为 width 的数字目录，其余条目直接跳过。
-    if (kind != FILE_ACCESS_DIRECTORY || !digits(name, width))
+    if (kind != FILE_ACCESS_DIRECTORY || !model_digits_are_valid(name, width))
       return APP_OK;
   } else {
     // 最后一层是文件名「末两位数字 + .json」，共 7 个字符。
@@ -824,9 +668,9 @@ static AppResult visit_record(const char *name, const FileAccessKind kind,
       return APP_OK;
   }
   memcpy(part, name, width);
-  if (!digits(part, width))
+  if (!model_digits_are_valid(part, width))
     return APP_OK;
-    // 每层持有一份上下文副本，兄弟目录之间互不影响。
+  // 每层持有一份上下文副本，兄弟目录之间互不影响。
   RecordWalk next = *walk;
   // 把本层数字写入学号的对应位置并保持以 NUL 结尾，最后一层才能得到完整学号。
   memcpy(next.id + offset, part, width);
@@ -876,7 +720,8 @@ typedef struct {
  */
 static AppResult visit_name(const char *id, const FileAccessKind kind,
                             void *context) {
-  if (kind != FILE_ACCESS_REGULAR || !digits(id, STUDENT_ID_LENGTH))
+  if (kind != FILE_ACCESS_REGULAR ||
+      !model_digits_are_valid(id, STUDENT_ID_LENGTH))
     return APP_OK;
   const NameQuery *q = context;
   StudentCardRecord record;
@@ -892,7 +737,7 @@ static AppResult visit_name(const char *id, const FileAccessKind kind,
 
 AppResult storage_record_find_by_name(const char *name, StudentList *out) {
   if (!out || out->head || out->tail || out->size ||
-      !text_valid(name, NAME_MAX_BYTES, false))
+      !model_text_is_valid(name, NAME_MAX_BYTES, false))
     return APP_ERR_INVALID_ARGUMENT;
   AppResult r = ready();
   if (r != APP_OK)
@@ -915,8 +760,8 @@ AppResult storage_record_find_by_name(const char *name, StudentList *out) {
 }
 
 AppResult storage_name_index_append(const char *name, const char *id) {
-  if (!text_valid(name, NAME_MAX_BYTES, false) ||
-      !digits(id, STUDENT_ID_LENGTH))
+  if (!model_text_is_valid(name, NAME_MAX_BYTES, false) ||
+      !model_digits_are_valid(id, STUDENT_ID_LENGTH))
     return APP_ERR_INVALID_ARGUMENT;
   AppResult r = ready();
   if (r != APP_OK)
@@ -1040,7 +885,8 @@ static AppResult collect_actual_indexes(const char *name,
     return r;
   }
   // 只有位于形状合规的索引目录下、以学号命名且内容为空的文件才算索引项。
-  if (kind == FILE_ACCESS_REGULAR && digits(name, STUDENT_ID_LENGTH) &&
+  if (kind == FILE_ACCESS_REGULAR &&
+      model_digits_are_valid(name, STUDENT_ID_LENGTH) &&
       name_index_directory_valid(col->dir_path)) {
     char *path = path_with_suffix(col->dir_path, name);
     if (!path)
@@ -1075,6 +921,21 @@ static AppResult collect_actual_indexes(const char *name,
     free(path);
   }
   return APP_OK;
+}
+
+/**
+ * @brief 释放实际索引项链表。
+ * @details 依次释放每个节点的路径、目录和节点本身。
+ * @param[in] head 链表头；允许为 NULL。
+ */
+static void free_actual_indexes(ActualIndexNode *head) {
+  while (head) {
+    ActualIndexNode *next = head->next;
+    free(head->path);
+    free(head->dir);
+    free(head);
+    head = next;
+  }
 }
 
 /**
@@ -1181,13 +1042,7 @@ static AppResult analyze_name_indexes(NameIndexAnalysis *analysis) {
   ActualCollector col = {.dir_path = names_dir, .head = &actual_head};
   r = file_access_visit_directory(names_dir, collect_actual_indexes, &col);
   if (r != APP_OK && r != APP_ERR_NOT_FOUND) {
-    while (actual_head) {
-      ActualIndexNode *next = actual_head->next;
-      free(actual_head->path);
-      free(actual_head->dir);
-      free(actual_head);
-      actual_head = next;
-    }
+    free_actual_indexes(actual_head);
     student_list_clear(&students);
     return r;
   }
@@ -1201,13 +1056,7 @@ static AppResult analyze_name_indexes(NameIndexAnalysis *analysis) {
     } else {
       char *expected_dir = name_path(s->name);
       if (!expected_dir) {
-        while (actual_head) {
-          ActualIndexNode *next = actual_head->next;
-          free(actual_head->path);
-          free(actual_head->dir);
-          free(actual_head);
-          actual_head = next;
-        }
+        free_actual_indexes(actual_head);
         student_list_clear(&students);
         return APP_ERR_NO_MEMORY;
       }
@@ -1218,13 +1067,7 @@ static AppResult analyze_name_indexes(NameIndexAnalysis *analysis) {
       if (sr == APP_ERR_NOT_FOUND) {
         same = false;
       } else if (sr != APP_OK) {
-        while (actual_head) {
-          ActualIndexNode *next = actual_head->next;
-          free(actual_head->path);
-          free(actual_head->dir);
-          free(actual_head);
-          actual_head = next;
-        }
+        free_actual_indexes(actual_head);
         student_list_clear(&students);
         return sr;
       }
@@ -1235,26 +1078,14 @@ static AppResult analyze_name_indexes(NameIndexAnalysis *analysis) {
     if (is_stale) {
       StaleIndexNode *st = malloc(sizeof(*st));
       if (!st) {
-        while (actual_head) {
-          ActualIndexNode *next = actual_head->next;
-          free(actual_head->path);
-          free(actual_head->dir);
-          free(actual_head);
-          actual_head = next;
-        }
+        free_actual_indexes(actual_head);
         student_list_clear(&students);
         return APP_ERR_NO_MEMORY;
       }
       st->path = duplicate_string(act->path);
       if (!st->path) {
         free(st);
-        while (actual_head) {
-          ActualIndexNode *next = actual_head->next;
-          free(actual_head->path);
-          free(actual_head->dir);
-          free(actual_head);
-          actual_head = next;
-        }
+        free_actual_indexes(actual_head);
         student_list_clear(&students);
         return APP_ERR_NO_MEMORY;
       }
@@ -1264,13 +1095,7 @@ static AppResult analyze_name_indexes(NameIndexAnalysis *analysis) {
     }
   }
 
-  while (actual_head) {
-    ActualIndexNode *next = actual_head->next;
-    free(actual_head->path);
-    free(actual_head->dir);
-    free(actual_head);
-    actual_head = next;
-  }
+  free_actual_indexes(actual_head);
   student_list_clear(&students);
   return APP_OK;
 }

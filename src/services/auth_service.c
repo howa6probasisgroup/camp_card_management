@@ -1,5 +1,6 @@
 #include "services/auth_service.h"
 
+#include "../model_validation.h"
 #include "password.h"
 #include "service_helpers.h"
 #include "storage.h"
@@ -26,8 +27,8 @@ AppResult auth_login(const char *username, const char *password, Account *out) {
     return APP_ERR_INVALID_ARGUMENT;
   }
   // 格式非法与密码错误返回同一结果，避免调用方据此探测账号是否存在。
-  if (!service_username_is_valid(username) ||
-      !service_password_is_valid(password)) {
+  if (!model_username_is_valid(username) ||
+      !model_password_is_valid(password)) {
     return APP_ERR_AUTH_FAILED;
   }
 
@@ -51,7 +52,7 @@ AppResult auth_login(const char *username, const char *password, Account *out) {
     return result;
   }
   // 存储层已校验模型；写入会话快照前再复核一次，损坏数据不进入会话。
-  if (!service_account_is_valid(&account)) {
+  if (!model_account_is_valid(&account)) {
     return APP_ERR_INVALID_DATA;
   }
 
@@ -65,8 +66,8 @@ AppResult auth_bootstrap_admin(const char *username, const char *password) {
     return APP_ERR_INVALID_ARGUMENT;
   }
   // 此处没有需要保护的既有账号，格式错误直接按参数无效返回。
-  if (!service_username_is_valid(username) ||
-      !service_password_is_valid(password)) {
+  if (!model_username_is_valid(username) ||
+      !model_password_is_valid(password)) {
     return APP_ERR_INVALID_ARGUMENT;
   }
 
@@ -84,7 +85,7 @@ AppResult auth_bootstrap_admin(const char *username, const char *password) {
   result = storage_account_load(username, &existing);
   if (result == APP_OK) {
     // 已有记录损坏或主键不符时报错，不得当作空目录继续创建。
-    if (!service_account_is_valid(&existing) ||
+    if (!model_account_is_valid(&existing) ||
         strcmp(existing.username, username) != 0) {
       return APP_ERR_INVALID_DATA;
     }
@@ -113,14 +114,14 @@ AppResult auth_change_password(const Account *actor, const char *old_password,
     return APP_ERR_INVALID_ARGUMENT;
   }
   // 会话快照只用于确定用户名和角色；模型不合法说明会话数据不可信。
-  if (!service_account_is_valid(actor)) {
+  if (!model_account_is_valid(actor)) {
     return APP_ERR_INVALID_DATA;
   }
   // 旧密码长度不合法与旧密码错误返回同一结果。
-  if (!service_password_is_valid(old_password)) {
+  if (!model_password_is_valid(old_password)) {
     return APP_ERR_AUTH_FAILED;
   }
-  if (!service_password_is_valid(new_password)) {
+  if (!model_password_is_valid(new_password)) {
     return APP_ERR_INVALID_ARGUMENT;
   }
 
@@ -131,7 +132,7 @@ AppResult auth_change_password(const Account *actor, const char *old_password,
   if (result != APP_OK) {
     return result;
   }
-  if (!service_account_is_valid(&account)) {
+  if (!model_account_is_valid(&account)) {
     return APP_ERR_INVALID_DATA;
   }
 
