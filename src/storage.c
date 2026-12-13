@@ -10,6 +10,14 @@ static constexpr char alphabet[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 static const char *roles[] = {"admin", "card_user", "card_clerk"};
 
+/**
+ * @brief 在有界范围内求字符串长度。
+ * @details 最多读取 `max` + 1 个字节，超长输入不会扫描整段内存。`s` 为 NULL 时
+ *          返回 `max` + 1，调用方按超限处理。
+ * @param[in] s 待求长度的 NUL 结尾字符串；允许为 NULL。
+ * @param[in] max 允许的最大长度。
+ * @return 字符串长度；超过 `max` 或 `s` 为 NULL 时返回 `max` + 1。
+ */
 static size_t bounded_length(const char *s, const size_t max) {
   size_t n = 0;
   if (!s)
@@ -19,6 +27,13 @@ static size_t bounded_length(const char *s, const size_t max) {
   return n;
 }
 
+/**
+ * @brief 判断字符串是否恰好由 ASCII 数字组成。
+ * @details 长度必须恰好为 `n`，且每个字节都落在 `0` 到 `9` 之间。
+ * @param[in] s 待判断的 NUL 结尾字符串。
+ * @param[in] n 要求的字节数。
+ * @return 长度恰好为 `n` 且全为 ASCII 数字时返回 true，否则返回 false。
+ */
 static bool digits(const char *s, const size_t n) {
   if (bounded_length(s, n) != n)
     return false;
@@ -28,6 +43,13 @@ static bool digits(const char *s, const size_t n) {
   return true;
 }
 
+/**
+ * @brief 判断用户名是否符合账号模型。
+ * @details 规则与业务层一致：长度为 1..`USERNAME_MAX_BYTES` 字节，只含 ASCII
+ *          字母、数字、`_`、`-` 和 `.`，区分大小写。
+ * @param[in] s 待判断的 NUL 结尾用户名。
+ * @return 符合格式时返回 true，否则返回 false。
+ */
 static bool username_valid(const char *s) {
   const size_t n = bounded_length(s, USERNAME_MAX_BYTES);
   if (!n || n > USERNAME_MAX_BYTES)
@@ -41,6 +63,13 @@ static bool username_valid(const char *s) {
   return true;
 }
 
+/**
+ * @brief 判断字符串是否恰好由小写十六进制字符组成。
+ * @details 用于校验盐和派生值；大写字母判为非法。
+ * @param[in] s 待判断的 NUL 结尾字符串。
+ * @param[in] n 要求的字符数。
+ * @return 长度恰好为 `n` 且全为小写十六进制字符时返回 true，否则返回 false。
+ */
 static bool hex_valid(const char *s, const size_t n) {
   if (bounded_length(s, n) != n)
     return false;
@@ -57,28 +86,39 @@ static bool text_valid(const char *s, const size_t max, const bool empty) {
     return false;
   for (size_t i = 0; i < n;) {
     const unsigned char c = (unsigned char)s[i++];
+    // ASCII 单字节序列，无需检查续字节。
     if (c < 0x80)
       continue;
+    // count 是首字节之后的续字节数；low 与 high 是第二个字节的允许区间，默认
+    // 0x80..0xbf，由首字节决定是否收窄。
     unsigned count, low = 0x80, high = 0xbf;
     if (c >= 0xc2 && c <= 0xdf)
+      // 两字节序列；0xc0 与 0xc1 只能产生过长编码，不在此列。
       count = 1;
     else if (c >= 0xe0 && c <= 0xef) {
       count = 2;
+      // E0 后接 80..9F 是过长编码，抬高下界到 A0。
       if (c == 0xe0)
         low = 0xa0;
+      // ED 后接 A0..BF 落在代理项区间，压低上界到 9F。
       if (c == 0xed)
         high = 0x9f;
     } else if (c >= 0xf0 && c <= 0xf4) {
       count = 3;
+      // F0 后接 80..8F 是过长编码，抬高下界到 90。
       if (c == 0xf0)
         low = 0x90;
+      // F4 后接 90..BF 超出 U+10FFFF，压低上界到 8F。
       if (c == 0xf4)
         high = 0x8f;
     } else
+      // 0x80..0xc1 是孤立续字节或过长编码首字节，0xf5..0xff 超出合法范围。
       return false;
+    // 先确认剩余字节够用再取第二个字节，避免越界读取；截断序列在此判否。
     if (n - i < count || (unsigned char)s[i] < low ||
         (unsigned char)s[i] > high)
       return false;
+    // 其余续字节只需落在 0x80..0xbf。
     for (unsigned j = 1; j < count; j++)
       if ((unsigned char)s[i + j] < 0x80 || (unsigned char)s[i + j] > 0xbf)
         return false;
@@ -87,6 +127,13 @@ static bool text_valid(const char *s, const size_t max, const bool empty) {
   return true;
 }
 
+/**
+ * @brief 按账号模型校验记录。
+ * @details 依次检查用户名格式、盐与派生值的小写十六进制长度、角色范围，以及
+ *          角色与学号的对应关系。
+ * @param[in] a 待校验的账号记录。
+ * @return 全部字段合法时返回 true，否则返回 false。
+ */
 static bool account_valid(const Account *a) {
   return a && username_valid(a->username) &&
          hex_valid(a->password_salt_hex, PASSWORD_SALT_HEX_LENGTH) &&
@@ -96,6 +143,13 @@ static bool account_valid(const Account *a) {
                                     : a->student_id[0] == '\0');
 }
 
+/**
+ * @brief 按主记录模型校验记录。
+ * @details 检查学号、各文本字段、性别取值、余额非负和状态取值，末尾逐字节检查
+ *          电话字符集。
+ * @param[in] r 待校验的学生校园卡主记录。
+ * @return 全部字段合法时返回 true，否则返回 false。
+ */
 static bool record_valid(const StudentCardRecord *r) {
   if (!r || !digits(r->student_id, STUDENT_ID_LENGTH) ||
       !text_valid(r->name, NAME_MAX_BYTES, false) ||
@@ -114,16 +168,26 @@ static bool record_valid(const StudentCardRecord *r) {
   return true;
 }
 
+/**
+ * @brief 把原始字节编码成无填充 Base64URL。
+ * @details 使用文件级 `alphabet`，不补 `=`；写入 `out` 后补 NUL。
+ * @param[in] text 待编码的 NUL 结尾文本，按原始字节处理。
+ * @param[out] out 接收编码结果的缓冲区。
+ */
 static void encode(const char *text, char *out) {
   auto const s = (const unsigned char *)text;
   const size_t n = strlen(text);
   size_t k = 0;
+  // 每 3 个字节拼成 24 位，再切成 4 个 6 位组查表；尾部不足 3 个字节时按实际
+  // 字节数输出 2 或 3 个字符，不补 '='。
   for (size_t i = 0; i < n; i += 3) {
+    // 缺失的尾部字节按 0 参与移位，但不对应输出字符。
     unsigned v = (unsigned)s[i] << 16;
     if (i + 1 < n)
       v |= (unsigned)s[i + 1] << 8;
     if (i + 2 < n)
       v |= s[i + 2];
+    // 本组至少有 1 个字节，因此前两个 6 位组总是输出。
     out[k++] = alphabet[v >> 18];
     out[k++] = alphabet[(v >> 12) & 63];
     if (i + 1 < n)
@@ -134,6 +198,12 @@ static void encode(const char *text, char *out) {
   out[k] = '\0';
 }
 
+/**
+ * @brief 复制 NUL 结尾字符串。
+ * @details 副本归调用方所有，须用 `free` 释放。
+ * @param[in] s 待复制的字符串；允许为 NULL。
+ * @return 新分配的副本；`s` 为 NULL 或分配失败时返回 NULL。
+ */
 static char *duplicate_string(const char *s) {
   if (!s)
     return nullptr;
@@ -144,6 +214,13 @@ static char *duplicate_string(const char *s) {
   return copy;
 }
 
+/**
+ * @brief 用 `/` 连接目录与后缀生成路径。
+ * @details 新字符串归调用方所有，须用 `free` 释放；长度相加溢出时不分配。
+ * @param[in] root 目录部分。
+ * @param[in] suffix 后缀部分。
+ * @return 新分配的路径；长度溢出或分配失败时返回 NULL。
+ */
 static char *path_with_suffix(const char *root, const char *suffix) {
   const size_t a = strlen(root);
   const size_t b = strlen(suffix);
@@ -155,6 +232,12 @@ static char *path_with_suffix(const char *root, const char *suffix) {
   return p;
 }
 
+/**
+ * @brief 把用户名的每个字节写成两个小写十六进制字符。
+ * @details `out` 容量须至少为 2 * 用户名长度 + 1。
+ * @param[in] username 待编码的 NUL 结尾用户名。
+ * @param[out] out 接收小写十六进制文本的缓冲区。
+ */
 static void hex_encode_username(const char *username, char *out) {
   static constexpr char hex_digits[] = "0123456789abcdef";
   size_t k = 0;
@@ -166,6 +249,12 @@ static void hex_encode_username(const char *username, char *out) {
   out[k] = '\0';
 }
 
+/**
+ * @brief 生成账号文件路径。
+ * @details 文件名为用户名逐字节的小写十六进制加 `.json`，置于账号目录下。
+ * @param[in] username 账号用户名。
+ * @return 新分配的路径，归调用方所有；分配失败时返回 NULL。
+ */
 static char *account_path(const char *username) {
   char encoded[2 * USERNAME_MAX_BYTES + 6];
   hex_encode_username(username, encoded);
@@ -173,17 +262,33 @@ static char *account_path(const char *username) {
   return path_with_suffix(accounts_dir, encoded);
 }
 
+/**
+ * @brief 生成主记录路径。
+ * @details 学号按 2-2-2-1-2 分组成子目录，文件名为末两位加 `.json`。
+ * @param[in] id 学生学号。
+ * @return 新分配的路径，归调用方所有；分配失败时返回 NULL。
+ */
 static char *record_path(const char *id) {
   char suffix[32];
+  // 学号按 2-2-2-1-2 分成四级目录加文件名：前四级共占 7 位，末两位作文件名。
+  // 逐级切分把单目录下的条目数限制在 100 以内，避免目录过大。
   snprintf(suffix, sizeof(suffix), "%.2s/%.2s/%.2s/%.1s/%.2s.json", id, id + 2,
            id + 4, id + 6, id + 7);
   return path_with_suffix(students_dir, suffix);
 }
 
+/**
+ * @brief 生成姓名索引目录路径。
+ * @details 姓名的 Base64URL 文本每两个字符一级，末尾单字符单独一级。
+ * @param[in] name 学生姓名。
+ * @return 新分配的路径，归调用方所有；分配失败时返回 NULL。
+ */
 static char *name_path(const char *name) {
   char encoded[4 * ((NAME_MAX_BYTES + 2) / 3) + 1], suffix[256];
   encode(name, encoded);
   size_t k = 0;
+  // 编码文本每两个字符一级插入 '/'，把每级目录的条目数限制在 64 以内；末尾
+  // 只剩一个字符时单独成一级。
   for (size_t i = 0; encoded[i]; i++) {
     if (i && i % 2 == 0)
       suffix[k++] = '/';
@@ -193,8 +298,16 @@ static char *name_path(const char *name) {
   return path_with_suffix(names_dir, suffix);
 }
 
+/**
+ * @brief 判断路径是否为形状合规的姓名索引目录。
+ * @details 必须位于姓名索引根目录下，每级 1 到 2 个 Base64URL 字符且总长至少
+ *          为 2。枚举索引目录时用它过滤非索引条目。
+ * @param[in] path 待判断的目录路径。
+ * @return 形状合规时返回 true，否则返回 false。
+ */
 static bool name_index_directory_valid(const char *path) {
   const size_t root_length = strlen(names_dir);
+  // 必须恰好以索引根目录加 '/' 开头，否则可能是别的目录。
   if (strncmp(path, names_dir, root_length) != 0 || path[root_length] != '/')
     return false;
 
@@ -205,6 +318,7 @@ static bool name_index_directory_valid(const char *path) {
   size_t encoded_length = 0;
   while (*component) {
     size_t component_length = 0;
+    // 逐级检查：字符必须来自 Base64URL 字母表，每级 1 到 2 个字符。
     while (*component && *component != '/') {
       if (!strchr(alphabet, *component))
         return false;
@@ -214,12 +328,21 @@ static bool name_index_directory_valid(const char *path) {
     if (component_length < 1 || component_length > 2)
       return false;
     encoded_length += component_length;
+    // 只有满两个字符的级后面才能再跟下一级；单字符级必须是最后一级，且其后
+    // 不能有 '/'。
     if (*component == '/' && (component_length != 2 || !*++component))
       return false;
   }
+  // 编码文本至少两个字符，对应至少 1 个字节的姓名。
   return encoded_length >= 2;
 }
 
+/**
+ * @brief 确认存储已初始化且目录仍然可用。
+ * @details 未初始化返回 `APP_ERR_INVALID_ARGUMENT`；任一目录缺失或已不是目录
+ *          返回 `APP_ERR_IO`。
+ * @return `APP_OK` 表示三个目录都可访问，否则返回上述错误之一。
+ */
 static AppResult ready() {
   if (!accounts_dir)
     return APP_ERR_INVALID_ARGUMENT;
@@ -234,6 +357,7 @@ static AppResult ready() {
 }
 
 AppResult storage_init(const char *data_dir) {
+  // accounts_dir 非空表示尚未 shutdown，重复初始化按参数无效拒绝。
   if (!data_dir || !*data_dir || accounts_dir)
     return APP_ERR_INVALID_ARGUMENT;
   char *a = path_with_suffix(data_dir, "accounts");
@@ -246,6 +370,7 @@ AppResult storage_init(const char *data_dir) {
     r = file_access_make_directories(s);
   if (r == APP_OK)
     r = file_access_make_directories(n);
+  // 任一目录创建失败都不保留部分状态，释放已分配的三条路径。
   if (r != APP_OK) {
     free(a);
     free(s);
@@ -262,6 +387,7 @@ AppResult storage_shutdown() {
   free(accounts_dir);
   free(students_dir);
   free(names_dir);
+  // 置空后重复调用是空操作，再次初始化也不会被旧状态拒绝。
   accounts_dir = students_dir = names_dir = nullptr;
   return APP_OK;
 }
@@ -271,6 +397,7 @@ static bool object_fields(const yyjson_val *obj, const char *const *fields,
                           const size_t count) {
   if (!yyjson_is_obj(obj) || yyjson_obj_size(obj) != count)
     return false;
+  // seen 的第 i 位记录 fields[i] 是否已出现，用它同时检出重复键和缺失键。
   unsigned seen = 0;
   yyjson_obj_iter iter = yyjson_obj_iter_with(obj);
   yyjson_val *key;
@@ -279,13 +406,25 @@ static bool object_fields(const yyjson_val *obj, const char *const *fields,
     for (i = 0; i < count; i++)
       if (yyjson_equals_str(key, fields[i]))
         break;
+    // 键不在字段表里，或同一字段出现第二次。
     if (i == count || seen & (1u << i))
       return false;
     seen |= 1u << i;
   }
+  // 键数已等于 count 且无重复，因此每个字段都恰好出现一次。
   return seen == (1u << count) - 1;
 }
 
+/**
+ * @brief 取出 JSON 字符串字段并复制到定容缓冲区。
+ * @details 键缺失、值不是字符串、长度不小于 `capacity` 或内含 NUL 时不写入
+ *          `out`。
+ * @param[in] obj JSON 对象。
+ * @param[in] key 字段名。
+ * @param[out] out 接收字段内容的缓冲区；失败时保持原值。
+ * @param[in] capacity `out` 的字节容量，含末尾 NUL。
+ * @return 复制成功时返回 true，否则返回 false。
+ */
 static bool get_text(const yyjson_val *obj, const char *key, char *out,
                      const size_t capacity) {
   const yyjson_val *v = yyjson_obj_get(obj, key);
@@ -300,6 +439,14 @@ static bool get_text(const yyjson_val *obj, const char *key, char *out,
   return true;
 }
 
+/**
+ * @brief 读取并解析 JSON 文档。
+ * @details 解析失败按错误码映射为 `APP_ERR_NO_MEMORY` 或 `APP_ERR_INVALID_DATA`。
+ * @param[in] path 要读取的文件路径。
+ * @param[out] out 成功时接收解析后的文档，归调用方所有，须用 `yyjson_doc_free`
+ *             释放。
+ * @return `APP_OK` 表示解析成功，否则返回读取或解析的错误码。
+ */
 static AppResult read_document(const char *path, yyjson_doc **out) {
   char *data;
   size_t size;
@@ -317,6 +464,15 @@ static AppResult read_document(const char *path, yyjson_doc **out) {
   return APP_OK;
 }
 
+/**
+ * @brief 从指定路径读取账号。
+ * @details 核对字段集合、账号模型和用户名主键，任一不符都按数据损坏处理。
+ * @param[in] path 账号文件路径。
+ * @param[in] username 期望的用户名主键。
+ * @param[out] out 成功时接收账号记录。
+ * @return `APP_OK` 表示读取成功；字段、模型或主键不符返回
+ *         `APP_ERR_INVALID_DATA`，其余错误按原结果传播。
+ */
 static AppResult account_read_path(const char *path, const char *username,
                                    Account *out) {
   yyjson_doc *doc;
@@ -337,6 +493,7 @@ static AppResult account_read_path(const char *path, const char *username,
             get_text(obj, "role", role, sizeof(role)) &&
             get_text(obj, "student_id", a.student_id, sizeof(a.student_id));
   if (ok) {
+    // 先置为非法值，匹配不到任何角色名时保持非法并由模型校验拒绝。
     a.role = (UserRole)-1;
     for (int i = 0; i < 3; i++)
       if (!strcmp(role, roles[i]))
@@ -364,6 +521,15 @@ AppResult storage_account_load(const char *username, Account *out) {
   return r;
 }
 
+/**
+ * @brief 从指定路径读取主记录。
+ * @details 核对字段集合、主记录模型和学号主键，任一不符都按数据损坏处理。
+ * @param[in] path 主记录文件路径。
+ * @param[in] id 期望的学号主键。
+ * @param[out] out 成功时接收学生校园卡主记录。
+ * @return `APP_OK` 表示读取成功；字段、模型或主键不符返回
+ *         `APP_ERR_INVALID_DATA`，其余错误按原结果传播。
+ */
 static AppResult record_read_path(const char *path, const char *id,
                                   StudentCardRecord *out) {
   yyjson_doc *doc;
@@ -391,6 +557,7 @@ static AppResult record_read_path(const char *path, const char *id,
                                   : yyjson_get_sint(balance) >= 0);
     if (ok) {
       r.balance_cents = yyjson_get_sint(balance);
+      // 未知的状态文本映射为非法值，由模型校验拒绝。
       r.status = !strcmp(status, "active")   ? CARD_STATUS_ACTIVE
                  : !strcmp(status, "frozen") ? CARD_STATUS_FROZEN
                                              : (CardStatus)-1;
@@ -418,6 +585,15 @@ AppResult storage_record_load(const char *id, StudentCardRecord *out) {
   return r;
 }
 
+/**
+ * @brief 序列化文档并写入文件。
+ * @details `create_parent` 为 true 时先创建缺失的父目录。直接写入，不提供原子
+ *          提交或回滚。
+ * @param[in] path 要写入的文件路径。
+ * @param[in] doc 待序列化的文档。
+ * @param[in] create_parent 是否在写入前补建父目录。
+ * @return `APP_OK` 表示写入成功，否则返回序列化、建目录或写入的错误码。
+ */
 static AppResult write_document(const char *path, const yyjson_mut_doc *doc,
                                 const bool create_parent) {
   size_t size;
@@ -430,6 +606,7 @@ static AppResult write_document(const char *path, const yyjson_mut_doc *doc,
                : APP_ERR_INVALID_ARGUMENT;
   AppResult r = APP_OK;
   if (create_parent) {
+    // 临时截断到父目录，创建后立即恢复，path 本身不保留修改。
     char *last = strrchr(path, '/');
     *last = '\0';
     r = file_access_make_directories(path);
@@ -452,6 +629,7 @@ AppResult storage_account_save(const Account *a) {
     return APP_ERR_NO_MEMORY;
   // 覆盖前核对实际记录的用户名，主键不符时不得截断现有数据。
   Account existing;
+  // 目标文件不存在表示新建，不是错误；其他读取失败不能覆盖。
   r = account_read_path(path, a->username, &existing);
   if (r != APP_OK && r != APP_ERR_NOT_FOUND) {
     free(path);
@@ -505,6 +683,7 @@ AppResult storage_record_save(const StudentCardRecord *record) {
       yyjson_mut_obj_add_str(doc, obj, "status",
                              record->status == CARD_STATUS_ACTIVE ? "active"
                                                                   : "frozen");
+  // 主记录按分组存放，父目录可能尚未创建，写入前补建。
   r = ok ? write_document(path, doc, true) : APP_ERR_NO_MEMORY;
   yyjson_mut_doc_free(doc);
   free(path);
@@ -533,12 +712,15 @@ AppResult storage_account_delete(const char *username) {
  * .json，非规范条目不参与记录。 */
 static bool account_filename(const char *name, char *username) {
   const size_t len = strlen(name);
+  // 规范文件名是「偶数个小写十六进制字符」加 .json，最短对应 1 字节的用户名。
   if (len < 7 || strcmp(name + len - 5, ".json") != 0)
     return false;
   const size_t hex_len = len - 5;
+  // 十六进制部分必须是偶数长度，且不超过用户名上限的两倍。
   if (hex_len % 2 != 0 || hex_len > 2 * USERNAME_MAX_BYTES)
     return false;
   size_t k = 0;
+  // 逐对解码回原始字节，任何非小写十六进制字符都判为非规范。
   for (size_t i = 0; i < hex_len; i += 2) {
     const char c1 = name[i];
     const char c2 = name[i + 1];
@@ -551,14 +733,24 @@ static bool account_filename(const char *name, char *username) {
     if (v1 < 0 || v2 < 0)
       return false;
     const char byte = (char)((v1 << 4) | v2);
+    // 解码出 NUL 会截断用户名，使文件名无法还原为原用户名。
     if (!byte)
       return false;
     username[k++] = byte;
   }
   username[k] = '\0';
+  // 解码结果还必须是合法用户名，否则该文件名不对应任何账号。
   return username_valid(username);
 }
 
+/**
+ * @brief 账号目录枚举回调。
+ * @details 只加载文件名规范且类型为普通文件的账号，其余条目跳过。
+ * @param[in] name 当前条目的名称。
+ * @param[in] kind 当前条目的文件系统类型。
+ * @param[in,out] context 接收账号的 `AccountList`。
+ * @return `APP_OK` 表示继续枚举；加载失败或追加失败时返回对应错误码。
+ */
 static AppResult visit_account(const char *name, const FileAccessKind kind,
                                void *context) {
   char username[USERNAME_MAX_BYTES + 1];
@@ -575,6 +767,7 @@ AppResult storage_account_list(AccountList *out) {
   if (!out || out->head || out->tail || out->size)
     return APP_ERR_INVALID_ARGUMENT;
   AppResult r = ready();
+  // 枚举中途失败时清空列表，调用方不会拿到不完整的结果。
   if (r == APP_OK)
     r = file_access_visit_directory(accounts_dir, visit_account, out);
   if (r != APP_OK)
@@ -587,6 +780,7 @@ AppResult storage_account_count(size_t *out_count) {
     return APP_ERR_INVALID_ARGUMENT;
   AccountList list = {};
   const AppResult r = storage_account_list(&list);
+  // 计数只需要数量，列表随即释放；失败时 *out_count 保持原值。
   if (r == APP_OK)
     *out_count = list.size;
   account_list_clear(&list);
@@ -600,18 +794,31 @@ typedef struct {
   StudentList *out;
 } RecordWalk;
 
+/**
+ * @brief 主记录目录枚举回调。
+ * @details 按 2-2-2-1-2 的分组逐层下探，最后一层加载主记录并追加到列表；形状
+ *          不符的条目直接跳过，不视为错误。
+ * @param[in] name 当前条目的名称。
+ * @param[in] kind 当前条目的文件系统类型。
+ * @param[in,out] context 当前层的遍历状态。
+ * @return `APP_OK` 表示继续枚举；加载、分配或递归枚举失败时返回对应错误码。
+ */
 static AppResult visit_record(const char *name, const FileAccessKind kind,
                               void *context) {
   const RecordWalk *walk = context;
+  // widths 与 offsets 描述 2-2-2-1-2 分组：第 d 层占 widths[d] 位，
+  // 落在学号的 offsets[d] 位置。
   static const unsigned widths[] = {2, 2, 2, 1, 2};
   static const unsigned offsets[] = {0, 2, 4, 6, 7};
   const unsigned width = widths[walk->depth];
   const unsigned offset = offsets[walk->depth];
   char part[3] = {};
   if (walk->depth < 4) {
+    // 前四层必须是名字恰好为 width 的数字目录，其余条目直接跳过。
     if (kind != FILE_ACCESS_DIRECTORY || !digits(name, width))
       return APP_OK;
   } else {
+    // 最后一层是文件名「末两位数字 + .json」，共 7 个字符。
     if (kind != FILE_ACCESS_REGULAR || strlen(name) != 7 ||
         strcmp(name + 2, ".json") != 0)
       return APP_OK;
@@ -619,7 +826,9 @@ static AppResult visit_record(const char *name, const FileAccessKind kind,
   memcpy(part, name, width);
   if (!digits(part, width))
     return APP_OK;
+    // 每层持有一份上下文副本，兄弟目录之间互不影响。
   RecordWalk next = *walk;
+  // 把本层数字写入学号的对应位置并保持以 NUL 结尾，最后一层才能得到完整学号。
   memcpy(next.id + offset, part, width);
   next.id[offset + width] = '\0';
   if (walk->depth == 4) {
@@ -644,6 +853,7 @@ AppResult storage_record_list(StudentList *out) {
     return APP_ERR_INVALID_ARGUMENT;
   AppResult r = ready();
   RecordWalk walk = {.path = students_dir, .depth = 0, .id = {}, .out = out};
+  // 枚举中途失败时清空列表，调用方不会拿到不完整的结果。
   if (r == APP_OK)
     r = file_access_visit_directory(students_dir, visit_record, &walk);
   if (r != APP_OK)
@@ -655,6 +865,15 @@ typedef struct {
   const char *name;
   StudentList *out;
 } NameQuery;
+/**
+ * @brief 姓名索引目录枚举回调。
+ * @details 加载以学号命名的索引项对应的主记录，主记录缺失或姓名与查询不符时
+ *          跳过。
+ * @param[in] id 当前条目的名称，即学号。
+ * @param[in] kind 当前条目的文件系统类型。
+ * @param[in,out] context 姓名查询上下文。
+ * @return `APP_OK` 表示继续枚举；加载失败或追加失败时返回对应错误码。
+ */
 static AppResult visit_name(const char *id, const FileAccessKind kind,
                             void *context) {
   if (kind != FILE_ACCESS_REGULAR || !digits(id, STUDENT_ID_LENGTH))
@@ -716,6 +935,7 @@ AppResult storage_name_index_append(const char *name, const char *id) {
   free(dir);
   if (!path)
     return APP_ERR_NO_MEMORY;
+  // 索引项是空文件：不存在则创建，已存在则必须仍是空的普通文件。
   if (r == APP_OK) {
     FileAccessKind kind;
     r = file_access_kind(path, &kind);
@@ -730,6 +950,7 @@ AppResult storage_name_index_append(const char *name, const char *id) {
         r = file_access_read(path, &data, &size);
         if (r == APP_OK) {
           free(data);
+          // 非空内容说明索引项已被占用，不能当作已存在。
           if (size)
             r = APP_ERR_INVALID_DATA;
         }
@@ -765,6 +986,11 @@ typedef struct {
   size_t stale_count;
 } NameIndexAnalysis;
 
+/**
+ * @brief 释放分析结果中的两个链表。
+ * @details 同时清零计数，可重复调用。
+ * @param[in,out] analysis 待释放的分析结果。
+ */
 static void free_analysis(NameIndexAnalysis *analysis) {
   MissingIndexNode *m = analysis->missing_head;
   while (m) {
@@ -790,11 +1016,20 @@ typedef struct {
   ActualIndexNode **head;
 } ActualCollector;
 
+/**
+ * @brief 递归枚举姓名索引目录，收集实际存在的索引项。
+ * @details 只收集形状合规且内容为空的索引文件。
+ * @param[in] name 当前条目的名称。
+ * @param[in] kind 当前条目的文件系统类型。
+ * @param[in,out] context 当前目录的收集状态。
+ * @return `APP_OK` 表示继续枚举；读取或分配失败时返回对应错误码。
+ */
 static AppResult collect_actual_indexes(const char *name,
                                         const FileAccessKind kind,
                                         void *context) {
   const ActualCollector *col = context;
   if (kind == FILE_ACCESS_DIRECTORY) {
+    // 逐级下探，每层用自己的目录路径，兄弟目录之间互不影响。
     char *sub = path_with_suffix(col->dir_path, name);
     if (!sub)
       return APP_ERR_NO_MEMORY;
@@ -804,6 +1039,7 @@ static AppResult collect_actual_indexes(const char *name,
     free(sub);
     return r;
   }
+  // 只有位于形状合规的索引目录下、以学号命名且内容为空的文件才算索引项。
   if (kind == FILE_ACCESS_REGULAR && digits(name, STUDENT_ID_LENGTH) &&
       name_index_directory_valid(col->dir_path)) {
     char *path = path_with_suffix(col->dir_path, name);
@@ -817,6 +1053,7 @@ static AppResult collect_actual_indexes(const char *name,
       return r;
     }
     file_access_free(data);
+    // 读取只为确认文件为空；非空文件不是合法索引项，直接忽略。
     if (size == 0) {
       ActualIndexNode *node = malloc(sizeof(*node));
       if (!node) {
@@ -840,11 +1077,20 @@ static AppResult collect_actual_indexes(const char *name,
   return APP_OK;
 }
 
+/**
+ * @brief 比对全部主记录与实际存在的索引项。
+ * @details 把缺项与过期项挂入 `analysis`；只读，不修改任何文件。已挂入的节点
+ *          始终由调用方用 `free_analysis` 释放。
+ * @param[in,out] analysis 接收缺项与过期项的分析结果。
+ * @return `APP_OK` 表示分析完成；路径被占用或索引项非空返回
+ *         `APP_ERR_INVALID_DATA`，其余错误按原结果传播。
+ */
 static AppResult analyze_name_indexes(NameIndexAnalysis *analysis) {
   AppResult r = ready();
   if (r != APP_OK)
     return r;
 
+  // 先取全部主记录，再逐条推导它应有的索引路径。
   StudentList students = {};
   r = storage_record_list(&students);
   if (r != APP_OK)
@@ -857,6 +1103,7 @@ static AppResult analyze_name_indexes(NameIndexAnalysis *analysis) {
       student_list_clear(&students);
       return APP_ERR_NO_MEMORY;
     }
+    // 索引路径上的每一级都必须不存在或仍是目录；被非目录占用说明路径冲突。
     const size_t prefix_len = strlen(names_dir);
     for (size_t i = prefix_len + 1; dir[i]; i++) {
       if (dir[i] == '/') {
@@ -871,6 +1118,7 @@ static AppResult analyze_name_indexes(NameIndexAnalysis *analysis) {
         }
       }
     }
+    // 末级目录本身同理，被占用即按数据无效处理。
     FileAccessKind dk;
     const AppResult dr = file_access_kind(dir, &dk);
     if (dr == APP_OK && dk != FILE_ACCESS_DIRECTORY) {
@@ -885,6 +1133,7 @@ static AppResult analyze_name_indexes(NameIndexAnalysis *analysis) {
       student_list_clear(&students);
       return APP_ERR_NO_MEMORY;
     }
+    // 索引项文件不存在记为缺项；已存在则必须是空普通文件。
     FileAccessKind fk;
     const AppResult fr = file_access_kind(file_path, &fk);
     if (fr == APP_ERR_NOT_FOUND) {
@@ -927,6 +1176,7 @@ static AppResult analyze_name_indexes(NameIndexAnalysis *analysis) {
     free(file_path);
   }
 
+  // 再从文件系统反向枚举实际存在的索引项。
   ActualIndexNode *actual_head = nullptr;
   ActualCollector col = {.dir_path = names_dir, .head = &actual_head};
   r = file_access_visit_directory(names_dir, collect_actual_indexes, &col);
@@ -942,6 +1192,7 @@ static AppResult analyze_name_indexes(NameIndexAnalysis *analysis) {
     return r;
   }
 
+  // 主记录已不存在，或主记录仍在但姓名目录已不是同一个目录，都算过期。
   for (const ActualIndexNode *act = actual_head; act; act = act->next) {
     StudentCardRecord *s = student_list_find_by_id(&students, act->id);
     bool is_stale = false;
@@ -1028,6 +1279,7 @@ AppResult storage_name_index_check(NameIndexReport *out) {
   if (!out)
     return APP_ERR_INVALID_ARGUMENT;
   NameIndexAnalysis analysis = {};
+  // 只在分析成功时写输出，失败时 *out 保持原值。
   const AppResult r = analyze_name_indexes(&analysis);
   if (r == APP_OK) {
     out->missing = analysis.missing_count;
@@ -1044,6 +1296,7 @@ AppResult storage_name_index_repair() {
     free_analysis(&analysis);
     return r;
   }
+  // 预检已通过：先补齐缺项，再删除过期空索引文件；已完成的修改不回滚。
   for (const MissingIndexNode *m = analysis.missing_head; m; m = m->next) {
     char *dir = name_path(m->name);
     if (!dir) {

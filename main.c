@@ -17,15 +17,20 @@ static constexpr char DATA_DIRECTORY[] = "data";
  * @return 全部步骤成功时返回 `EXIT_SUCCESS`，否则返回 `EXIT_FAILURE`。
  */
 int main() {
+  // 目录相对启动工作目录解析；初始化会创建账号、学生和姓名索引目录。
   AppResult result = storage_init(DATA_DIRECTORY);
   if (result != APP_OK) {
+    // 初始化失败时存储层未保留资源，直接退出；提示不包含路径。
     fputs("无法初始化数据目录，程序退出。\n", stderr);
     return EXIT_FAILURE;
   }
 
+  // CLI 只通过服务接口执行业务操作，自身不读写 JSON。
   result = cli_run();
+  // 无论 CLI 结果如何都要释放进程内存储状态；关闭不会额外持久化数据。
   const AppResult shutdown_result = storage_shutdown();
 
+  // 两类失败分别提示，CLI 失败优先于关闭失败。
   if (result != APP_OK) {
     fputs("程序运行失败，已退出。\n", stderr);
     return EXIT_FAILURE;
