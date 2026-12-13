@@ -135,6 +135,7 @@ static CliEchoStatus cli_disable_echo(CliEchoState *state) {
   if (state == nullptr) {
     return CLI_ECHO_FAILED;
   }
+  // 先清零，保证任何失败路径上 `active` 都为 false，恢复函数因此是空操作。
   memset(state, 0, sizeof *state);
 
 #ifdef _WIN32
@@ -152,6 +153,7 @@ static CliEchoStatus cli_disable_echo(CliEchoState *state) {
     return CLI_ECHO_FAILED;
   }
 
+  // 只有写入成功才记录恢复所需状态，失败时不留下半套信息。
   state->handle = input;
   state->original_mode = mode;
   state->active = true;
@@ -167,11 +169,13 @@ static CliEchoStatus cli_disable_echo(CliEchoState *state) {
   }
 
   struct termios no_echo = mode;
+  // 在原模式的副本上只清除 ECHO，其余终端行为保持不变。
   no_echo.c_lflag &= ~(tcflag_t)ECHO;
   if (tcsetattr(STDIN_FILENO, TCSANOW, &no_echo) != 0) {
     return CLI_ECHO_FAILED;
   }
 
+  // 只有写入成功才记录恢复所需状态，失败时不留下半套信息。
   state->original_mode = mode;
   state->active = true;
   return CLI_ECHO_DISABLED;
@@ -195,6 +199,7 @@ static bool cli_restore_echo(CliEchoState *state) {
 #else
   restored = tcsetattr(STDIN_FILENO, TCSANOW, &state->original_mode) == 0;
 #endif
+  // 无论写回是否成功都清除活动标记，恢复动作只尝试一次。
   state->active = false;
   return restored;
 }
@@ -245,6 +250,7 @@ static bool cli_restore_signal_guard(CliSignalGuard *guard) {
       restored = false;
     }
   }
+  // 计数清零后再次调用不会重复写回，返回值也固定为 true。
   guard->count = 0;
   return restored;
 }
@@ -261,26 +267,31 @@ static bool cli_install_signal_guard(CliSignalGuard *guard) {
     return false;
   }
   memset(guard, 0, sizeof *guard);
+  // 清除上一次读取遗留的挂起信号，避免把旧信号算到本次读取上。
   cli_pending_signal = 0;
 
   struct sigaction action = {.sa_handler = cli_signal_handler};
   if (sigemptyset(&action.sa_mask) != 0) {
     return false;
   }
+  // 不设置 SA_RESTART，被信号中断的读取立即返回，终端才能及时恢复。
   action.sa_flags = 0;
 
   static constexpr int signals[] = {SIGINT, SIGTERM, SIGHUP, SIGQUIT};
   for (size_t i = 0; i < sizeof signals / sizeof signals[0]; i++) {
     struct sigaction previous;
     if (sigaction(signals[i], nullptr, &previous) != 0) {
+      // 读取原处理器失败时还原已安装的部分，不留下半套处理器。
       (void)cli_restore_signal_guard(guard);
       return false;
     }
     if (previous.sa_handler == SIG_IGN) {
+      // 原本被忽略的信号保持忽略语义，本函数不接管。
       continue;
     }
     if (sigaction(signals[i], &action,
                   &guard->previous_actions[guard->count]) != 0) {
+      // 安装失败时还原已安装的部分，恢复后 `count` 归零。
       (void)cli_restore_signal_guard(guard);
       return false;
     }
@@ -304,6 +315,7 @@ static void drain_current_line(CliLine *line) {
   } while (value != '\n' && value != EOF);
 
   if (value == EOF) {
+    // 排空时也可能耗尽输入，调用方需要知道后续读取不再可用。
     line->eof = true;
     if (ferror(stdin)) {
       line->io_error = true;
@@ -325,6 +337,7 @@ static bool cli_read_line(CliLine *line) {
   line->io_error = false;
 
   int value = 0;
+  // 预留一个字节给结尾 NUL；缓冲区写满即视为超长。
   while (line->length + 1 < sizeof line->buffer) {
     value = getchar();
     if (value == '\n' || value == EOF) {
@@ -344,15 +357,19 @@ static bool cli_read_line(CliLine *line) {
     }
   }
 
+  // 无论是否超长都写入 NUL，调用方只读取 `length + 1` 个字节。
   line->buffer[line->length] = '\0';
   if (line->length > 0 && line->buffer[line->length - 1] == '\r') {
+    // 去掉 CRLF 的回车，使两种换行得到相同的行内容。
     line->buffer[--line->length] = '\0';
   }
 
   if (line->io_error) {
+    // 输入流故障优先于 EOF 判定，调用方按故障处理。
     return false;
   }
   if (line->eof && line->length == 0 && !line->too_long) {
+    // 空输入遇到 EOF 才是正常结束；EOF 前有内容或本行超长仍算有效行。
     return false;
   }
   return true;
@@ -401,6 +418,7 @@ AppResult cli_parse_amount(const char *text, int64_t *out_cents) {
     uint64_t fraction = 0;
     while (is_ascii_digit(*cursor) && fractional_digits < 2) {
       const unsigned digit = (unsigned)(*cursor - '0');
+      // 最多两位小数使该溢出分支不会触发，写法与整数部分保持一致。
       if (fraction > (UINT64_MAX - digit) / 10) {
         return APP_ERR_INVALID_ARGUMENT;
       }
@@ -412,9 +430,11 @@ AppResult cli_parse_amount(const char *text, int64_t *out_cents) {
       return APP_ERR_INVALID_ARGUMENT;
     }
     if (is_ascii_digit(*cursor)) {
+      // 第三位小数一律拒绝，不做四舍五入，避免金额被悄悄改写。
       return APP_ERR_INVALID_ARGUMENT;
     }
     if (fractional_digits == 1) {
+      // 只有一位小数时按十分位换算成整分。
       fraction *= 10;
     }
     if (cents > (UINT64_MAX - fraction) / 100) {
@@ -519,6 +539,13 @@ static bool result_is_fatal(const AppResult result) {
          result == APP_ERR_NO_MEMORY;
 }
 
+/**
+ * @brief 返回角色的显示文本。
+ * @details 返回静态字符串常量，调用方不得修改或释放。越界角色返回“未知角色”，
+ *          仅用于显示，不构成权限判断。
+ * @param[in] role 待显示的角色值。
+ * @return 角色对应的中文文本，永不为 NULL。
+ */
 static const char *role_text(const UserRole role) {
   switch (role) {
   case ROLE_ADMIN:
@@ -532,6 +559,13 @@ static const char *role_text(const UserRole role) {
   }
 }
 
+/**
+ * @brief 返回校园卡状态的显示文本。
+ * @details 返回静态字符串常量，调用方不得修改或释放。越界状态返回“未知状态”，
+ *          仅用于显示，不判定数据损坏。
+ * @param[in] status 待显示的状态值。
+ * @return 状态对应的中文文本，永不为 NULL。
+ */
 static const char *status_text(const CardStatus status) {
   switch (status) {
   case CARD_STATUS_ACTIVE:
@@ -566,6 +600,7 @@ static void print_account(const Account *account) {
 static void print_card(const StudentCardRecord *record) {
   char balance[32];
   if (!format_amount(record->balance_cents, balance, sizeof balance)) {
+    // 覆盖被截断或无效的内容，避免显示错误金额。
     (void)snprintf(balance, sizeof balance, "未知");
   }
   printf("学号：%s\n", record->student_id);
@@ -593,6 +628,7 @@ static CliInputStatus prompt_line_internal(CliInput *input, const char *label,
                                            char *out, const size_t capacity,
                                            const bool hide_echo) {
   printf("%s", label);
+  // 立即刷新，保证提示在等待输入前可见；关闭回显时用户看不到自己输入的内容。
   if (fflush(stdout) != 0) {
     input->io_error = true;
     return CLI_INPUT_IO;
@@ -603,6 +639,7 @@ static CliInputStatus prompt_line_internal(CliInput *input, const char *label,
 #ifndef _WIN32
   CliSignalGuard signal_guard = {.count = 0};
   bool signal_guard_active = false;
+  // 只有终端上的密码输入才需要信号保护，重定向输入不安装处理器。
   if (hide_echo && cli_input_is_terminal()) {
     if (!cli_install_signal_guard(&signal_guard)) {
       input->io_error = true;
@@ -613,6 +650,8 @@ static CliInputStatus prompt_line_internal(CliInput *input, const char *label,
 #endif
 
   if (hide_echo) {
+    // 非终端输入返回 `CLI_ECHO_UNAVAILABLE`，读取照常继续；只有
+    // `CLI_ECHO_FAILED` 才中止，此时终端状态不可信。
     echo_status = cli_disable_echo(&echo_state);
     if (echo_status == CLI_ECHO_FAILED) {
 #ifndef _WIN32
@@ -631,6 +670,7 @@ static CliInputStatus prompt_line_internal(CliInput *input, const char *label,
   bool signal_restored = true;
   bool newline_written = true;
 #ifndef _WIN32
+  // 读取前已挂起的信号不再读取输入，避免在终端上继续阻塞等待。
   sig_atomic_t interrupted_signal = cli_pending_signal;
   cli_pending_signal = 0;
   if (interrupted_signal == 0) {
@@ -641,12 +681,15 @@ static CliInputStatus prompt_line_internal(CliInput *input, const char *label,
 #endif
 
   if (echo_status == CLI_ECHO_DISABLED) {
+    // 读取一结束就恢复回显，早于任何后续输出。
     echo_restored = cli_restore_echo(&echo_state);
+    // 无回显时用户按下的回车不会显示，补一个换行让后续提示另起一行。
     newline_written = printf("\n") != EOF;
   }
 
 #ifndef _WIN32
   if (signal_guard_active) {
+    // 先恢复原处理器再重放信号，否则重放会被本处理器再次记录。
     signal_restored = cli_restore_signal_guard(&signal_guard);
     if (interrupted_signal == 0) {
       interrupted_signal = cli_pending_signal;
@@ -657,6 +700,7 @@ static CliInputStatus prompt_line_internal(CliInput *input, const char *label,
     if (signal_restored) {
       (void)raise(interrupted_signal);
     }
+    // 处理器未恢复时不重放，改为按输入故障结束，避免信号被本处理器吞掉。
     input->io_error = true;
     secure_clear(line.buffer, sizeof line.buffer);
     return CLI_INPUT_IO;
@@ -664,6 +708,7 @@ static CliInputStatus prompt_line_internal(CliInput *input, const char *label,
 #endif
 
   if (!signal_restored || !echo_restored || !newline_written) {
+    // 终端或处理器状态不可信时丢弃已读到的内容，不写入 `out`。
     input->io_error = true;
     secure_clear(line.buffer, sizeof line.buffer);
     return CLI_INPUT_IO;
