@@ -1,25 +1,10 @@
 #include "password.h"
+#include "model_validation.h"
 
 #include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
-
-// 有界检查避免为拒绝超长输入而扫描整个字符串；长度按字节计算。
-
-/**
- * @brief 在有界范围内求密码长度。
- * @details 最多读取 `PASSWORD_MAX_BYTES` + 1 个字节，超长密码不会扫描整段内存。
- * @param[in] password 待求长度的明文密码；须非 NULL。
- * @return 密码字节数；超过 `PASSWORD_MAX_BYTES` 时返回更大的值。
- */
-static size_t password_length(const char *password) {
-  size_t length = 0;
-  while (length <= PASSWORD_MAX_BYTES && password[length] != '\0') {
-    length++;
-  }
-  return length;
-}
 
 /**
  * @brief 把 OpenSSL 错误队列映射为项目错误码。
@@ -63,7 +48,8 @@ static AppResult derive(const char *password, const size_t length,
 
 /**
  * @brief 把字节序列写成小写十六进制文本。
- * @details 写出 `2 * count` 个字符并补 NUL，`out` 容量须至少为 `2 * count + 1`。
+ * @details 写出 `2 * count` 个字符并补 NUL，`out` 容量须至少为
+ *          `2 * count + 1`。
  * @param[in] bytes 待编码的字节序列。
  * @param[in] count 字节数。
  * @param[out] out 接收十六进制文本的缓冲区。
@@ -131,7 +117,7 @@ AppResult password_create(const char *password,
       hash_hex_out == nullptr) {
     return APP_ERR_INVALID_ARGUMENT;
   }
-  const size_t length = password_length(password);
+  const size_t length = model_bounded_length(password, PASSWORD_MAX_BYTES);
   if (length < PASSWORD_MIN_BYTES || length > PASSWORD_MAX_BYTES) {
     return APP_ERR_INVALID_ARGUMENT;
   }
@@ -162,7 +148,7 @@ AppResult password_verify(const char *password, const char *salt_hex,
   if (password == nullptr || salt_hex == nullptr || hash_hex == nullptr) {
     return APP_ERR_INVALID_ARGUMENT;
   }
-  const size_t length = password_length(password);
+  const size_t length = model_bounded_length(password, PASSWORD_MAX_BYTES);
   if (length < PASSWORD_MIN_BYTES || length > PASSWORD_MAX_BYTES) {
     return APP_ERR_INVALID_ARGUMENT;
   }

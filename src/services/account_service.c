@@ -1,31 +1,11 @@
 #include "services/account_service.h"
 
+#include "../model_validation.h"
 #include "password.h"
 #include "service_helpers.h"
 #include "storage.h"
 
 #include <string.h>
-
-/**
- * @brief 校验账号管理接口的调用者。
- * @details 依次判空、校验账号模型、确认角色为管理员。角色取自登录后的会话
- *          快照，调用方不得伪造；账号管理不依赖会话中的凭据，因此不重新读取
- *          账号。不访问存储，也不修改 `actor`。
- * @param[in] actor 已登录的调用者会话。
- * @return `APP_OK` 表示调用者是管理员，否则返回对应错误码。
- */
-static AppResult check_admin_actor(const Account *actor) {
-  if (actor == nullptr) {
-    return APP_ERR_INVALID_ARGUMENT;
-  }
-  if (!service_account_is_valid(actor)) {
-    return APP_ERR_INVALID_DATA;
-  }
-  if (actor->role != ROLE_ADMIN) {
-    return APP_ERR_PERMISSION_DENIED;
-  }
-  return APP_OK;
-}
 
 /**
  * @brief 判断角色取值是否为已定义角色。
@@ -42,20 +22,20 @@ static bool role_is_valid(const UserRole role) {
 AppResult account_create(const Account *actor, const char *username,
                          const char *password, const UserRole role,
                          const char *student_id) {
-  AppResult result = check_admin_actor(actor);
+  AppResult result = service_check_actor(actor, ROLE_ADMIN);
   if (result != APP_OK) {
     return result;
   }
   if (username == nullptr || password == nullptr || student_id == nullptr) {
     return APP_ERR_INVALID_ARGUMENT;
   }
-  if (!service_username_is_valid(username) ||
-      !service_password_is_valid(password) || !role_is_valid(role)) {
+  if (!model_username_is_valid(username) ||
+      !model_password_is_valid(password) || !role_is_valid(role)) {
     return APP_ERR_INVALID_ARGUMENT;
   }
   // 卡用户必须绑定合法学号，管理员和业务员必须传空字符串，两者不能互换。
   if (role == ROLE_CARD_USER) {
-    if (!service_student_id_is_valid(student_id)) {
+    if (!model_digits_are_valid(student_id, STUDENT_ID_LENGTH)) {
       return APP_ERR_INVALID_ARGUMENT;
     }
   } else if (student_id[0] != '\0') {
@@ -67,7 +47,7 @@ AppResult account_create(const Account *actor, const char *username,
   result = storage_account_load(username, &existing);
   if (result == APP_OK) {
     // 已有记录损坏或主键不符时报错，不覆盖；否则视为用户名已被占用。
-    if (!service_account_is_valid(&existing) ||
+    if (!model_account_is_valid(&existing) ||
         strcmp(existing.username, username) != 0) {
       return APP_ERR_INVALID_DATA;
     }
@@ -84,7 +64,7 @@ AppResult account_create(const Account *actor, const char *username,
     if (result != APP_OK) {
       return result;
     }
-    if (!service_student_record_is_valid(&record) ||
+    if (!model_record_is_valid(&record) ||
         strcmp(record.student_id, student_id) != 0) {
       return APP_ERR_INVALID_DATA;
     }
@@ -106,14 +86,14 @@ AppResult account_create(const Account *actor, const char *username,
 
 AppResult account_get(const Account *actor, const char *username,
                       Account *out) {
-  AppResult result = check_admin_actor(actor);
+  AppResult result = service_check_actor(actor, ROLE_ADMIN);
   if (result != APP_OK) {
     return result;
   }
   if (username == nullptr || out == nullptr) {
     return APP_ERR_INVALID_ARGUMENT;
   }
-  if (!service_username_is_valid(username)) {
+  if (!model_username_is_valid(username)) {
     return APP_ERR_INVALID_ARGUMENT;
   }
 
@@ -123,7 +103,7 @@ AppResult account_get(const Account *actor, const char *username,
     return result;
   }
   // 存储层已校验模型；写输出前复核模型和主键，损坏数据不交给调用方。
-  if (!service_account_is_valid(&account) ||
+  if (!model_account_is_valid(&account) ||
       strcmp(account.username, username) != 0) {
     return APP_ERR_INVALID_DATA;
   }
@@ -133,7 +113,7 @@ AppResult account_get(const Account *actor, const char *username,
 }
 
 AppResult account_list(const Account *actor, AccountList *out) {
-  AppResult result = check_admin_actor(actor);
+  AppResult result = service_check_actor(actor, ROLE_ADMIN);
   if (result != APP_OK) {
     return result;
   }
@@ -154,7 +134,7 @@ AppResult account_list(const Account *actor, AccountList *out) {
   // 存储层已校验模型，这里逐个复核，避免把未复核的账号交给调用方。
   for (const AccountNode *node = out->head; node != nullptr;
        node = node->next) {
-    if (!service_account_is_valid(&node->value)) {
+    if (!model_account_is_valid(&node->value)) {
       account_list_clear(out);
       return APP_ERR_INVALID_DATA;
     }
@@ -163,14 +143,14 @@ AppResult account_list(const Account *actor, AccountList *out) {
 }
 
 AppResult account_delete(const Account *actor, const char *username) {
-  const AppResult result = check_admin_actor(actor);
+  const AppResult result = service_check_actor(actor, ROLE_ADMIN);
   if (result != APP_OK) {
     return result;
   }
   if (username == nullptr) {
     return APP_ERR_INVALID_ARGUMENT;
   }
-  if (!service_username_is_valid(username)) {
+  if (!model_username_is_valid(username)) {
     return APP_ERR_INVALID_ARGUMENT;
   }
   // 按字节比较用户名；管理员不能删除自己正在使用的账号，避免会话失去主体。

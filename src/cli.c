@@ -1,4 +1,5 @@
 #include "cli.h"
+#include "model_validation.h"
 
 #include "services/account_service.h"
 #include "services/auth_service.h"
@@ -62,16 +63,6 @@ typedef enum {
   CLI_INPUT_TOO_LONG,
   CLI_INPUT_IO
 } CliInputStatus;
-
-/**
- * @brief 判断字符是否为 ASCII 数字。
- * @details 显式比较，避免 locale 影响 `isdigit` 的结果。
- * @param[in] value 待判断的字符。
- * @return 字符位于 `0` 到 `9` 时返回 true，否则返回 false。
- */
-static bool is_ascii_digit(const char value) {
-  return value >= '0' && value <= '9';
-}
 
 /**
  * @brief 清除敏感内存。
@@ -397,13 +388,13 @@ AppResult cli_parse_amount(const char *text, int64_t *out_cents) {
   // 至少一位 ASCII 整数，可带小数点后 1 到 2 位数字；不接受空白、正负号、
   // 指数或逗号。允许解析零，零金额业务由服务层拒绝。
   const char *cursor = text;
-  if (*cursor == '\0' || !is_ascii_digit(*cursor)) {
+  if (*cursor == '\0' || !model_is_ascii_digit(*cursor)) {
     return APP_ERR_INVALID_ARGUMENT;
   }
 
   // 先累积原始整数部分，无小数点时再按元换算为分。
   uint64_t cents = 0;
-  while (is_ascii_digit(*cursor)) {
+  while (model_is_ascii_digit(*cursor)) {
     const unsigned digit = (unsigned)(*cursor - '0');
     if (cents > (UINT64_MAX - digit) / 10) {
       return APP_ERR_INVALID_ARGUMENT;
@@ -416,7 +407,7 @@ AppResult cli_parse_amount(const char *text, int64_t *out_cents) {
     cursor++;
     unsigned fractional_digits = 0;
     uint64_t fraction = 0;
-    while (is_ascii_digit(*cursor) && fractional_digits < 2) {
+    while (model_is_ascii_digit(*cursor) && fractional_digits < 2) {
       const unsigned digit = (unsigned)(*cursor - '0');
       // 最多两位小数使该溢出分支不会触发，写法与整数部分保持一致。
       if (fraction > (UINT64_MAX - digit) / 10) {
@@ -429,7 +420,7 @@ AppResult cli_parse_amount(const char *text, int64_t *out_cents) {
     if (fractional_digits == 0) {
       return APP_ERR_INVALID_ARGUMENT;
     }
-    if (is_ascii_digit(*cursor)) {
+    if (model_is_ascii_digit(*cursor)) {
       // 第三位小数一律拒绝，不做四舍五入，避免金额被悄悄改写。
       return APP_ERR_INVALID_ARGUMENT;
     }
@@ -787,7 +778,7 @@ static CliInputStatus prompt_choice(CliInput *input, const char *label,
   if (status != CLI_INPUT_OK) {
     return status;
   }
-  if (text[0] == '\0' || text[1] != '\0' || !is_ascii_digit(text[0])) {
+  if (text[0] == '\0' || text[1] != '\0' || !model_is_ascii_digit(text[0])) {
     printf("无效选择，请输入菜单编号。\n");
     *choice = -1;
     return CLI_INPUT_OK;
